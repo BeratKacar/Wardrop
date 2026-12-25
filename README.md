@@ -20,11 +20,17 @@ cp .env.example .env.local   # then fill in ANTHROPIC_API_KEY, APP_PASSWORD, SES
 npm run dev                  # http://localhost:3000
 ```
 
-Data lives in `./data` (`wardrobe.db` and `uploads/`). Back that folder up.
+Without `DATABASE_URL`, data lives in `./data` (`wardrobe.db` and `uploads/`). Back that folder up.
 
-## Deploying
+## Deploying to Vercel
 
-Use a host with a persistent disk (a small VPS, Fly.io or Railway with a volume), because photos and the database are stored on disk. Serverless hosts such as Vercel will not keep them. Set `COOKIE_SECURE=true` when serving over HTTPS, and set the server's `TZ` so "today" rolls over at the right local midnight.
+Vercel keeps no files between requests, so there the app stores everything, photos included, in a Neon Postgres database.
+
+1. In the Vercel project, open **Storage** and add **Neon**. This sets `DATABASE_URL`.
+2. Under **Settings > Environment Variables** add `ANTHROPIC_API_KEY`, `APP_PASSWORD` and `SESSION_SECRET`. Without a password nobody can sign in.
+3. Redeploy.
+
+Optional: `APP_TIMEZONE` (default on Vercel: `Europe/Istanbul`) decides when a new day starts.
 
 ## Notes
 

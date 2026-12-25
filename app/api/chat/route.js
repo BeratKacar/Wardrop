@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { db, getSettings, todayKey } from '@/lib/db';
+import { query, getSettings, timeZone, todayKey } from '@/lib/db';
 import { LANGUAGES, strings } from '@/lib/i18n';
 import { stylistTurn } from '@/lib/claude';
 import { getWeather, describeWeather } from '@/lib/weather';
@@ -7,10 +7,10 @@ import { getWeather, describeWeather } from '@/lib/weather';
 export const runtime = 'nodejs';
 export const maxDuration = 90;
 
-function wardrobeText() {
-  const items = db
-    .prepare('SELECT id, category, name, description, colors, style, seasons FROM items ORDER BY category, id')
-    .all();
+async function wardrobeText() {
+  const items = await query(
+    'SELECT id, category, name, description, colors, style, seasons FROM items ORDER BY category, id'
+  );
   if (!items.length) return '(The wardrobe is empty. Ask her to upload some photos in the Wardrobe tab.)';
   return items
     .map(
@@ -22,9 +22,9 @@ function wardrobeText() {
     .join('\n');
 }
 
-function buildSystem(settings, weather) {
+async function buildSystem(settings, weather) {
   const today = new Date().toLocaleDateString('en-US', {
-    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
+    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone,
   });
   return `You are a warm, stylish personal stylist inside a wardrobe app. ${
     settings.name ? `You are talking with ${settings.name}.` : ''
@@ -37,7 +37,7 @@ TODAY'S WEATHER:
 ${describeWeather(weather)}
 
 HER WARDROBE (this is everything she has saved; never invent items she does not own):
-${wardrobeText()}
+${await wardrobeText()}
 
 HOW TO WORK:
 - Start with a finished outfit, chosen only from the wardrobe above, and show it with show_outfit. Do not ask questions first; make sensible choices from the weather and her preferences.
@@ -61,30 +61,29 @@ function toClient(row) {
   return { id: Number(row.id), role: row.role, content: row.content, outfit };
 }
 
-function todaysMessages(day) {
-  return db
-    .prepare('SELECT id, role, content, outfit FROM messages WHERE day = ? ORDER BY id')
-    .all(day)
-    .map(toClient);
+async function todaysMessages(day) {
+  const rows = await query('SELECT id, role, content, outfit FROM messages WHERE day = ? ORDER BY id', day);
+  return rows.map(toClient);
 }
 
-function save(day, role, content, outfit = null) {
-  const info = db
-    .prepare('INSERT INTO messages (day, role, content, outfit) VALUES (?, ?, ?, ?)')
-    .run(day, role, content, outfit ? JSON.stringify(outfit) : null);
-  return { id: Number(info.lastInsertRowid), role, content, outfit };
+async function save(day, role, content, outfit = null) {
+  const [row] = await query(
+    'INSERT INTO messages (day, role, content, outfit) VALUES (?, ?, ?, ?) RETURNING id',
+    day, role, content, outfit ? JSON.stringify(outfit) : null
+  );
+  return Number(row.id);
 }
 
 async function askStylist(history) {
-  const settings = getSettings();
+  const settings = await getSettings();
   const weather = await getWeather(settings.city);
-  const validIds = new Set(db.prepare('SELECT id FROM items').all().map((r) => Number(r.id)));
-  return stylistTurn({ system: buildSystem(settings, weather), history, validIds });
+  const validIds = new Set((await query('SELECT id FROM items')).map((r) => Number(r.id)));
+  return stylistTurn({ system: await buildSystem(settings, weather), history, validIds });
 }
 
 export async function GET() {
-  const weather = await getWeather(getSettings().city);
-  return NextResponse.json({ messages: todaysMessages(todayKey()), weather });
+  const weather = await getWeather((await getSettings()).city);
+  return NextResponse.json({ messages: await todaysMessages(todayKey()), weather });
 }
 
 // Two tabs (or a double render) asking at once share one request.
@@ -93,24 +92,25 @@ let pendingSuggestion = null;
 async function suggest(day) {
   const { text, outfit } = await askStylist([]);
   if (!outfit) throw new Error('no outfit came back');
-  save(day, 'assistant', text, outfit);
+  // Another server may have answered first; keep a single opening suggestion.
+  if (!(await todaysMessages(day)).length) await save(day, 'assistant', text, outfit);
 }
 
 export async function POST(req) {
   const body = await req.json().catch(() => ({}));
   const day = todayKey();
-  const t = strings(getSettings().language);
+  const t = strings((await getSettings()).language);
 
   if (body.suggest) {
-    if (!db.prepare('SELECT COUNT(*) AS n FROM items').get().n) {
+    if (!(await query('SELECT id FROM items LIMIT 1')).length) {
       return NextResponse.json({ error: t.addFirst }, { status: 400 });
     }
     try {
-      if (!todaysMessages(day).length) {
+      if (!(await todaysMessages(day)).length) {
         pendingSuggestion ||= suggest(day).finally(() => { pendingSuggestion = null; });
         await pendingSuggestion;
       }
-      return NextResponse.json({ messages: todaysMessages(day) });
+      return NextResponse.json({ messages: await todaysMessages(day) });
     } catch (e) {
       return NextResponse.json({ error: t.suggestFailed(e.message) }, { status: 502 });
     }
@@ -119,20 +119,20 @@ export async function POST(req) {
   const text = String(body.message || '').trim();
   if (!text) return NextResponse.json({ error: t.emptyMessage }, { status: 400 });
 
-  const mine = save(day, 'user', text);
+  const mine = await save(day, 'user', text);
   try {
-    const { text: reply, outfit } = await askStylist(todaysMessages(day));
+    const { text: reply, outfit } = await askStylist(await todaysMessages(day));
     if (!reply && !outfit) throw new Error('the reply was empty');
-    save(day, 'assistant', reply, outfit);
-    return NextResponse.json({ messages: todaysMessages(day) });
+    await save(day, 'assistant', reply, outfit);
+    return NextResponse.json({ messages: await todaysMessages(day) });
   } catch (e) {
     // Drop the unanswered message so history keeps alternating correctly.
-    db.prepare('DELETE FROM messages WHERE id = ?').run(mine.id);
+    await query('DELETE FROM messages WHERE id = ?', mine);
     return NextResponse.json({ error: t.changeFailed(e.message) }, { status: 502 });
   }
 }
 
 export async function DELETE() {
-  db.prepare('DELETE FROM messages WHERE day = ?').run(todayKey());
+  await query('DELETE FROM messages WHERE day = ?', todayKey());
   return NextResponse.json({ ok: true });
 }

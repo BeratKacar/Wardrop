@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server';
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
-import { db, uploadsDir, getSettings } from '@/lib/db';
+import { query, savePhoto, getSettings } from '@/lib/db';
 import { strings } from '@/lib/i18n';
 import { tagImage } from '@/lib/claude';
 
@@ -13,16 +11,14 @@ const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'im
 const MAX_BYTES = 10 * 1024 * 1024;
 
 export async function GET() {
-  const items = db
-    .prepare(
-      'SELECT id, category, name, description, colors, style, seasons FROM items ORDER BY id DESC'
-    )
-    .all();
+  const items = await query(
+    'SELECT id, category, name, description, colors, style, seasons FROM items ORDER BY id DESC'
+  );
   return NextResponse.json({ items });
 }
 
 export async function POST(req) {
-  const { language } = getSettings();
+  const { language } = await getSettings();
   const t = strings(language);
   const form = await req.formData();
   const file = form.get('file');
@@ -41,7 +37,7 @@ export async function POST(req) {
 
   const buffer = Buffer.from(await file.arrayBuffer());
   const filename = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${EXT[mediaType]}`;
-  fs.writeFileSync(path.join(uploadsDir, filename), buffer);
+  await savePhoto(filename, buffer);
 
   let tags;
   let tagError = null;
@@ -59,23 +55,17 @@ export async function POST(req) {
     };
   }
 
-  const info = db
-    .prepare(
-      `INSERT INTO items (category, name, description, colors, style, seasons, file)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      tags.category,
-      String(tags.name || t.untitled).slice(0, 120),
-      String(tags.description || '').slice(0, 500),
-      String(tags.colors || '').slice(0, 120),
-      String(tags.style || '').slice(0, 120),
-      String(tags.seasons || '').slice(0, 120),
-      filename
-    );
-
-  const item = db
-    .prepare('SELECT id, category, name, description, colors, style, seasons FROM items WHERE id = ?')
-    .get(info.lastInsertRowid);
+  const [item] = await query(
+    `INSERT INTO items (category, name, description, colors, style, seasons, file)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     RETURNING id, category, name, description, colors, style, seasons`,
+    tags.category,
+    String(tags.name || t.untitled).slice(0, 120),
+    String(tags.description || '').slice(0, 500),
+    String(tags.colors || '').slice(0, 120),
+    String(tags.style || '').slice(0, 120),
+    String(tags.seasons || '').slice(0, 120),
+    filename
+  );
   return NextResponse.json({ item, tagError });
 }

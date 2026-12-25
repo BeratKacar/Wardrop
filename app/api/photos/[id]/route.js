@@ -1,6 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { db, uploadsDir } from '@/lib/db';
+import { query, readPhoto } from '@/lib/db';
 
 export const runtime = 'nodejs';
 
@@ -8,19 +6,14 @@ const TYPES = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'i
 
 export async function GET(_req, { params }) {
   const { id } = await params;
-  const row = db.prepare('SELECT file FROM items WHERE id = ?').get(id);
-  if (!row) return new Response('Not found', { status: 404 });
+  const [row] = await query('SELECT file FROM items WHERE id = ?', Number(id));
+  const photo = row && (await readPhoto(row.file));
+  if (!photo) return new Response('Not found', { status: 404 });
 
-  try {
-    const buf = fs.readFileSync(path.join(uploadsDir, row.file));
-    const ext = row.file.split('.').pop();
-    return new Response(buf, {
-      headers: {
-        'Content-Type': TYPES[ext] || 'application/octet-stream',
-        'Cache-Control': 'private, max-age=31536000, immutable',
-      },
-    });
-  } catch {
-    return new Response('Not found', { status: 404 });
-  }
+  return new Response(photo, {
+    headers: {
+      'Content-Type': TYPES[row.file.split('.').pop()] || 'application/octet-stream',
+      'Cache-Control': 'private, max-age=31536000, immutable',
+    },
+  });
 }

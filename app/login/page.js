@@ -23,7 +23,8 @@ export default function Login() {
     if (res.ok) {
       location.href = '/';
     } else {
-      setError(t.wrongPassword);
+      const data = await res.json().catch(() => ({}));
+      setError(res.status === 401 ? t.wrongPassword : data.error || t.generic);
       setBusy(false);
     }
   }

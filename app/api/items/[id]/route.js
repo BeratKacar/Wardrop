@@ -1,7 +1,5 @@
 import { NextResponse } from 'next/server';
-import fs from 'node:fs';
-import path from 'node:path';
-import { db, uploadsDir } from '@/lib/db';
+import { query, deletePhoto } from '@/lib/db';
 
 export const runtime = 'nodejs';
 
@@ -22,25 +20,19 @@ export async function PATCH(req, { params }) {
   }
   if (!sets.length) return NextResponse.json({ error: 'Nothing to update' }, { status: 400 });
 
-  const info = db.prepare(`UPDATE items SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
-  if (!info.changes) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-
-  const item = db
-    .prepare('SELECT id, category, name, description, colors, style, seasons FROM items WHERE id = ?')
-    .get(id);
+  const [item] = await query(
+    `UPDATE items SET ${sets.join(', ')} WHERE id = ?
+     RETURNING id, category, name, description, colors, style, seasons`,
+    ...values, Number(id)
+  );
+  if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 });
   return NextResponse.json({ item });
 }
 
 export async function DELETE(_req, { params }) {
   const { id } = await params;
-  const row = db.prepare('SELECT file FROM items WHERE id = ?').get(id);
+  const [row] = await query('DELETE FROM items WHERE id = ? RETURNING file', Number(id));
   if (!row) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-
-  db.prepare('DELETE FROM items WHERE id = ?').run(id);
-  try {
-    fs.unlinkSync(path.join(uploadsDir, row.file));
-  } catch {
-    // file already gone; the row is what matters
-  }
+  await deletePhoto(row.file);
   return NextResponse.json({ ok: true });
 }
